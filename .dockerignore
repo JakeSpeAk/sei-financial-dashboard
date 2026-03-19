@@ -1,0 +1,7 @@
+node_modules
+dist
+sei-data.db
+sei-data.db-wal
+sei-data.db-shm
+.git
+*.md
