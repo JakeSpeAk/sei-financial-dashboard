@@ -19,6 +19,7 @@ db.exec(`
     name TEXT NOT NULL,
     annualAmount REAL NOT NULL,
     monthlyAmount REAL NOT NULL,
+    budgetMonthly REAL,
     isFixed INTEGER NOT NULL DEFAULT 0,
     priority TEXT NOT NULL DEFAULT 'optional'
   );
@@ -58,7 +59,36 @@ db.exec(`
     key TEXT PRIMARY KEY,
     value REAL NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS action_log (
+    id TEXT PRIMARY KEY,
+    timestamp TEXT NOT NULL,
+    action TEXT NOT NULL,
+    description TEXT NOT NULL,
+    userName TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS opportunities (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    potentialMin REAL NOT NULL DEFAULT 0,
+    potentialMax REAL NOT NULL DEFAULT 0,
+    timeline TEXT NOT NULL DEFAULT '',
+    difficulty TEXT NOT NULL DEFAULT 'Medium',
+    status TEXT NOT NULL DEFAULT 'not_started',
+    actualRevenue REAL NOT NULL DEFAULT 0,
+    launchDate TEXT,
+    notes TEXT
+  );
 `);
+
+// Migration: add budgetMonthly column to expenses if not exists
+try {
+  db.exec(`ALTER TABLE expenses ADD COLUMN budgetMonthly REAL`);
+} catch (e) {
+  // column already exists
+}
 
 export default db;
 export { randomUUID };

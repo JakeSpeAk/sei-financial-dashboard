@@ -11,18 +11,23 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Slider } from "@/components/ui/slider";
+import { Textarea } from "@/components/ui/textarea";
 import {
   PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, CartesianGrid,
   ResponsiveContainer, LineChart, Line, Area, AreaChart, Legend,
-  Tooltip as RTooltip
+  Tooltip as RTooltip, ReferenceLine, ReferenceDot
 } from "recharts";
 import {
-  AlertTriangle, TrendingDown, DollarSign, Clock, Users,
+  AlertTriangle, TrendingDown, TrendingUp, DollarSign, Clock, Users,
   Scissors, Plus, Trash2, ChevronDown, ChevronUp, Info,
-  Building2, Wallet, ShieldAlert, CheckCircle2, XCircle, Target
+  Building2, Wallet, ShieldAlert, CheckCircle2, XCircle, Target,
+  Download, ArrowUpRight, ArrowDownRight, Activity, Edit3,
+  PlayCircle, PauseCircle, Circle, Zap
 } from "lucide-react";
 import type {
-  ExpenseEntry, MonthlySnapshot, SavingRecommendation, Scenario
+  ExpenseEntry, MonthlySnapshot, SavingRecommendation, Scenario,
+  ActionLog, Opportunity
 } from "@shared/schema";
 
 const COLORS = [
@@ -50,7 +55,25 @@ function formatK(num: number) {
   return num.toFixed(0);
 }
 
-// KPI Cards Section
+function timeAgo(dateStr: string): string {
+  const now = new Date();
+  const date = new Date(dateStr);
+  const diffMs = now.getTime() - date.getTime();
+  const diffSec = Math.floor(diffMs / 1000);
+  const diffMin = Math.floor(diffSec / 60);
+  const diffHr = Math.floor(diffMin / 60);
+  const diffDay = Math.floor(diffHr / 24);
+
+  if (diffSec < 60) return "just now";
+  if (diffMin < 60) return `${diffMin} minute${diffMin !== 1 ? "s" : ""} ago`;
+  if (diffHr < 24) return `${diffHr} hour${diffHr !== 1 ? "s" : ""} ago`;
+  if (diffDay === 1) return "yesterday";
+  if (diffDay < 7) return `${diffDay} days ago`;
+  if (diffDay < 30) return `${Math.floor(diffDay / 7)} week${Math.floor(diffDay / 7) !== 1 ? "s" : ""} ago`;
+  return date.toLocaleDateString("en-AE", { month: "short", day: "numeric", year: "numeric" });
+}
+
+// ─── Feature 2 & 5: KPI Cards with MoM Trends + Revenue per Student ───
 function KPICards({ expenses, snapshots, settings, recommendations }: {
   expenses: ExpenseEntry[];
   snapshots: MonthlySnapshot[];
@@ -62,7 +85,6 @@ function KPICards({ expenses, snapshots, settings, recommendations }: {
   const cashReserves = settings.cashReserves || 800000;
   const burnRate = totalMonthly - currentRevenue;
   const monthsRunway = burnRate > 0 ? cashReserves / burnRate : 999;
-  // Note: burn rate = expenses - revenue (net burn)
 
   const implementedSavings = recommendations
     .filter(r => r.implemented)
@@ -74,15 +96,77 @@ function KPICards({ expenses, snapshots, settings, recommendations }: {
   const precrisisRevenue = settings.precrisisMonthlyRevenue || 110000;
   const revenueDropPct = ((precrisisRevenue - currentRevenue) / precrisisRevenue * 100).toFixed(0);
 
+  // Month-over-month trend calculations from last 2 snapshots
+  const sortedSnapshots = [...snapshots].sort((a, b) => a.month.localeCompare(b.month));
+  const latestSnap = sortedSnapshots.length >= 1 ? sortedSnapshots[sortedSnapshots.length - 1] : null;
+  const prevSnap = sortedSnapshots.length >= 2 ? sortedSnapshots[sortedSnapshots.length - 2] : null;
+
+  // Runway trend: compare implied runway from last two snapshots
+  let runwayTrend: number | null = null;
+  if (latestSnap && prevSnap) {
+    const latestBurn = latestSnap.totalExpenses - latestSnap.revenue;
+    const prevBurn = prevSnap.totalExpenses - prevSnap.revenue;
+    const latestRunway = latestBurn > 0 ? latestSnap.cashReserves / latestBurn : 999;
+    const prevRunway = prevBurn > 0 ? prevSnap.cashReserves / prevBurn : 999;
+    runwayTrend = latestRunway - prevRunway;
+  }
+
+  // Cash reserves trend
+  let cashTrend: number | null = null;
+  if (latestSnap && prevSnap) {
+    cashTrend = latestSnap.cashReserves - prevSnap.cashReserves;
+  }
+
+  // Revenue drop trend
+  let revDropTrend: number | null = null;
+  if (latestSnap && prevSnap) {
+    const latestDropPct = (precrisisRevenue - latestSnap.revenue) / precrisisRevenue * 100;
+    const prevDropPct = (precrisisRevenue - prevSnap.revenue) / precrisisRevenue * 100;
+    revDropTrend = latestDropPct - prevDropPct; // positive = worse
+  }
+
+  // Savings implementation progress
+  const totalPotentialSavings = recommendations.reduce((s, r) => s + r.savingMonthly, 0);
+  const savingsProgress = totalPotentialSavings > 0
+    ? Math.round((implementedSavings / totalPotentialSavings) * 100)
+    : 0;
+
+  // Revenue per student (Feature 5)
+  let revenuePerStudent = 0;
+  let rpsSnapTrend: number | null = null;
+  if (latestSnap && latestSnap.studentCount > 0) {
+    revenuePerStudent = latestSnap.revenue / latestSnap.studentCount;
+  }
+  if (latestSnap && prevSnap && latestSnap.studentCount > 0 && prevSnap.studentCount > 0) {
+    const latestRps = latestSnap.revenue / latestSnap.studentCount;
+    const prevRps = prevSnap.revenue / prevSnap.studentCount;
+    rpsSnapTrend = latestRps - prevRps;
+  }
+
+  const TrendIndicator = ({ value, invertColor }: { value: number | null; invertColor?: boolean }) => {
+    if (value === null) return null;
+    const isPositive = value > 0;
+    const isGood = invertColor ? !isPositive : isPositive;
+    return (
+      <span className={`inline-flex items-center gap-0.5 text-[10px] font-semibold ${isGood ? "text-green-500" : "text-red-500"}`}>
+        {isPositive ? <ArrowUpRight className="w-3 h-3" /> : <ArrowDownRight className="w-3 h-3" />}
+        {Math.abs(value) < 1 ? Math.abs(value).toFixed(2) : Math.abs(value).toFixed(1)}
+      </span>
+    );
+  };
+
   return (
-    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+    <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
       <Card className="border-red-500/30 bg-red-500/5">
         <CardContent className="p-4">
           <div className="flex items-center gap-2 mb-1">
             <Clock className="w-4 h-4 text-red-500" />
             <span className="text-xs text-muted-foreground font-medium">Runway</span>
           </div>
-          <div className="text-2xl font-bold text-red-500">{monthsRunway.toFixed(1)} mo</div>
+          <div className="flex items-center gap-2">
+            <div className="text-2xl font-bold text-red-500" data-testid="kpi-runway">{monthsRunway.toFixed(1)} mo</div>
+            <TrendIndicator value={runwayTrend} />
+          </div>
           <div className="text-xs text-muted-foreground mt-1">
             {implementedSavings > 0 && (
               <span className="text-green-500">
@@ -100,7 +184,10 @@ function KPICards({ expenses, snapshots, settings, recommendations }: {
             <Wallet className="w-4 h-4 text-blue-500" />
             <span className="text-xs text-muted-foreground font-medium">Cash Reserves</span>
           </div>
-          <div className="text-2xl font-bold">{formatAED(cashReserves)}</div>
+          <div className="flex items-center gap-2">
+            <div className="text-2xl font-bold" data-testid="kpi-cash">{formatAED(cashReserves)}</div>
+            <TrendIndicator value={cashTrend} />
+          </div>
           <div className="text-xs text-muted-foreground mt-1">
             Net burn: {formatAED(burnRate)}/mo
           </div>
@@ -113,7 +200,10 @@ function KPICards({ expenses, snapshots, settings, recommendations }: {
             <TrendingDown className="w-4 h-4 text-orange-500" />
             <span className="text-xs text-muted-foreground font-medium">Revenue Drop</span>
           </div>
-          <div className="text-2xl font-bold text-orange-500">-{revenueDropPct}%</div>
+          <div className="flex items-center gap-2">
+            <div className="text-2xl font-bold text-orange-500" data-testid="kpi-revenue-drop">-{revenueDropPct}%</div>
+            <TrendIndicator value={revDropTrend} invertColor />
+          </div>
           <div className="text-xs text-muted-foreground mt-1">
             {formatAED(precrisisRevenue)} → {formatAED(currentRevenue)}
           </div>
@@ -126,11 +216,39 @@ function KPICards({ expenses, snapshots, settings, recommendations }: {
             <Scissors className="w-4 h-4 text-green-500" />
             <span className="text-xs text-muted-foreground font-medium">Potential Savings</span>
           </div>
-          <div className="text-2xl font-bold text-green-500">
-            {formatAED(recommendations.reduce((s, r) => s + r.savingMonthly, 0))}
+          <div className="text-2xl font-bold text-green-500" data-testid="kpi-savings">
+            {formatAED(totalPotentialSavings)}
+          </div>
+          <div className="mt-1">
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <span>{savingsProgress}% implemented</span>
+            </div>
+            <div className="w-full bg-muted rounded-full h-1.5 mt-1">
+              <div
+                className="bg-green-500 h-1.5 rounded-full transition-all"
+                style={{ width: `${savingsProgress}%` }}
+                data-testid="savings-progress-bar"
+              />
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Feature 5: Revenue per Student KPI */}
+      <Card className="border-blue-500/30 bg-blue-500/5">
+        <CardContent className="p-4">
+          <div className="flex items-center gap-2 mb-1">
+            <Users className="w-4 h-4 text-blue-500" />
+            <span className="text-xs text-muted-foreground font-medium">Revenue / Student</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="text-2xl font-bold text-blue-500" data-testid="kpi-rps">
+              {revenuePerStudent > 0 ? formatAED(Math.round(revenuePerStudent)) : "N/A"}
+            </div>
+            <TrendIndicator value={rpsSnapTrend} />
           </div>
           <div className="text-xs text-muted-foreground mt-1">
-            {formatAED(implementedSavings)} implemented
+            {latestSnap ? `${latestSnap.studentCount} students` : "No data"}
           </div>
         </CardContent>
       </Card>
@@ -138,7 +256,7 @@ function KPICards({ expenses, snapshots, settings, recommendations }: {
   );
 }
 
-// Expense Breakdown Charts
+// ─── Expense Breakdown Charts ───
 function ExpenseCharts({ expenses }: { expenses: ExpenseEntry[] }) {
   const categoryTotals = expenses.reduce((acc, e) => {
     acc[e.category] = (acc[e.category] || 0) + e.monthlyAmount;
@@ -254,7 +372,7 @@ function ExpenseCharts({ expenses }: { expenses: ExpenseEntry[] }) {
   );
 }
 
-// Revenue & Cash Flow Timeline
+// ─── Revenue & Cash Flow Timeline ───
 function TimelineChart({ snapshots }: { snapshots: MonthlySnapshot[] }) {
   const chartData = snapshots.map(s => ({
     month: s.month.slice(2).replace("-", "/"),
@@ -319,7 +437,7 @@ function TimelineChart({ snapshots }: { snapshots: MonthlySnapshot[] }) {
   );
 }
 
-// Cash Runway Projection
+// ─── Cash Runway Projection ───
 function RunwayProjection({ expenses, settings, recommendations }: {
   expenses: ExpenseEntry[];
   settings: Record<string, number>;
@@ -339,10 +457,9 @@ function RunwayProjection({ expenses, settings, recommendations }: {
   let cashOptimistic = cashReserves;
 
   for (let i = 0; i <= 18; i++) {
-    const month = new Date(2026, 2 + i); // March 2026 +
+    const month = new Date(2026, 2 + i);
     const label = `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, "0")}`;
 
-    // Gradual revenue recovery for optimistic scenario
     const recoveryRevenue = Math.min(currentRevenue + (i * 5000), 60000);
 
     projectionData.push({
@@ -416,7 +533,1018 @@ function RunwayProjection({ expenses, settings, recommendations }: {
   );
 }
 
-// Cost Saving Recommendations
+// ─── Feature 1: Cash Flow Waterfall Chart ───
+function WaterfallChart({ expenses, settings }: {
+  expenses: ExpenseEntry[];
+  settings: Record<string, number>;
+}) {
+  const currentRevenue = settings.currentMonthlyRevenue || 5000;
+
+  // Get category totals sorted by size
+  const categoryTotals = expenses.reduce((acc, e) => {
+    acc[e.category] = (acc[e.category] || 0) + e.monthlyAmount;
+    return acc;
+  }, {} as Record<string, number>);
+
+  const sortedCategories = Object.entries(categoryTotals)
+    .sort(([, a], [, b]) => b - a);
+
+  const totalExpenses = sortedCategories.reduce((sum, [, val]) => sum + val, 0);
+  const netCashFlow = currentRevenue - totalExpenses;
+
+  // Build waterfall data: transparent base + colored segment
+  const waterfallData: { name: string; base: number; value: number; fill: string; isTotal?: boolean }[] = [];
+
+  // Starting bar: Revenue
+  waterfallData.push({
+    name: "Revenue",
+    base: 0,
+    value: currentRevenue,
+    fill: "hsl(173, 58%, 39%)",
+    isTotal: true,
+  });
+
+  // Expense bars flowing downward from revenue
+  let runningTotal = currentRevenue;
+  sortedCategories.forEach(([cat, amount], i) => {
+    runningTotal -= amount;
+    waterfallData.push({
+      name: cat.length > 14 ? cat.slice(0, 12) + "…" : cat,
+      base: Math.max(runningTotal, 0),
+      value: runningTotal >= 0 ? amount : amount + runningTotal, // clamp if goes below 0
+      fill: COLORS[i % COLORS.length],
+    });
+  });
+
+  // Final bar: Net Cash Flow
+  waterfallData.push({
+    name: "Net Cash Flow",
+    base: 0,
+    value: Math.abs(netCashFlow),
+    fill: netCashFlow >= 0 ? "hsl(173, 58%, 39%)" : "hsl(0, 84%, 42%)",
+    isTotal: true,
+  });
+
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="text-sm font-semibold">Cash Flow Waterfall</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <ResponsiveContainer width="100%" height={280}>
+          <BarChart data={waterfallData} margin={{ top: 10, right: 10, left: 0, bottom: 30 }}>
+            <CartesianGrid strokeDasharray="3 3" opacity={0.1} />
+            <XAxis
+              dataKey="name"
+              tick={{ fontSize: 9 }}
+              angle={-35}
+              textAnchor="end"
+              interval={0}
+              height={60}
+            />
+            <YAxis tickFormatter={(v) => formatK(v)} tick={{ fontSize: 10 }} />
+            <RTooltip
+              formatter={(value: number, name: string) => {
+                if (name === "base") return [null, null];
+                return [formatAED(value), "Amount"];
+              }}
+              contentStyle={{
+                background: "hsl(var(--card))",
+                border: "1px solid hsl(var(--border))",
+                borderRadius: "8px",
+                fontSize: "12px",
+              }}
+            />
+            <Bar dataKey="base" stackId="stack" fill="transparent" radius={0} />
+            <Bar dataKey="value" stackId="stack" radius={[3, 3, 0, 0]}>
+              {waterfallData.map((entry, i) => (
+                <Cell key={i} fill={entry.fill} />
+              ))}
+            </Bar>
+          </BarChart>
+        </ResponsiveContainer>
+        <div className="text-xs text-muted-foreground text-center mt-1">
+          {netCashFlow < 0
+            ? `Net monthly deficit: ${formatAED(Math.abs(netCashFlow))}`
+            : `Net monthly surplus: ${formatAED(netCashFlow)}`}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// ─── Feature 3: Break-Even Analysis Chart ───
+function BreakEvenChart({ expenses, settings, recommendations }: {
+  expenses: ExpenseEntry[];
+  settings: Record<string, number>;
+  recommendations: SavingRecommendation[];
+}) {
+  const totalExpenses = expenses.reduce((sum, e) => sum + e.monthlyAmount, 0);
+  const currentRevenue = settings.currentMonthlyRevenue || 5000;
+  const implementedSavings = recommendations
+    .filter(r => r.implemented)
+    .reduce((sum, r) => sum + r.savingMonthly, 0);
+  const reducedExpenses = totalExpenses - implementedSavings;
+
+  // Build data points for the chart
+  const maxRevenue = 120000;
+  const steps = 25;
+  const chartData = [];
+  for (let i = 0; i <= steps; i++) {
+    const rev = (maxRevenue / steps) * i;
+    chartData.push({
+      revenue: Math.round(rev),
+      breakEvenLine: Math.round(rev), // y = x diagonal
+      currentExpenses: Math.round(totalExpenses),
+      reducedExpenses: implementedSavings > 0 ? Math.round(reducedExpenses) : undefined,
+    });
+  }
+
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="text-sm font-semibold">Break-Even Analysis</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <ResponsiveContainer width="100%" height={280}>
+          <LineChart data={chartData} margin={{ top: 10, right: 10, left: 0, bottom: 5 }}>
+            <CartesianGrid strokeDasharray="3 3" opacity={0.1} />
+            <XAxis
+              dataKey="revenue"
+              tickFormatter={(v) => formatK(v)}
+              tick={{ fontSize: 10 }}
+              label={{ value: "Monthly Revenue (AED)", position: "insideBottomRight", offset: -5, fontSize: 10 }}
+            />
+            <YAxis
+              tickFormatter={(v) => formatK(v)}
+              tick={{ fontSize: 10 }}
+              domain={[0, maxRevenue]}
+              label={{ value: "AED/month", angle: -90, position: "insideLeft", offset: 10, fontSize: 10 }}
+            />
+            <RTooltip
+              formatter={(value: number, name: string) => [formatAED(value), name]}
+              contentStyle={{
+                background: "hsl(var(--card))",
+                border: "1px solid hsl(var(--border))",
+                borderRadius: "8px",
+                fontSize: "12px",
+              }}
+            />
+            <Legend wrapperStyle={{ fontSize: "11px" }} />
+            {/* Break-even line (diagonal) */}
+            <Line
+              type="monotone"
+              dataKey="breakEvenLine"
+              name="Break-Even (Rev = Exp)"
+              stroke="hsl(200, 40%, 55%)"
+              strokeWidth={1.5}
+              strokeDasharray="5 5"
+              dot={false}
+            />
+            {/* Current expenses horizontal line */}
+            <Line
+              type="monotone"
+              dataKey="currentExpenses"
+              name="Current Expenses"
+              stroke="hsl(0, 84%, 42%)"
+              strokeWidth={2}
+              dot={false}
+            />
+            {/* Reduced expenses line if applicable */}
+            {implementedSavings > 0 && (
+              <Line
+                type="monotone"
+                dataKey="reducedExpenses"
+                name="With Cost Cuts"
+                stroke="hsl(43, 74%, 49%)"
+                strokeWidth={2}
+                strokeDasharray="4 4"
+                dot={false}
+              />
+            )}
+            {/* Current position dot */}
+            <ReferenceDot
+              x={currentRevenue}
+              y={totalExpenses}
+              r={6}
+              fill="hsl(0, 84%, 42%)"
+              stroke="white"
+              strokeWidth={2}
+            />
+            {/* Break-even point reference line */}
+            <ReferenceLine
+              x={totalExpenses}
+              stroke="hsl(173, 58%, 39%)"
+              strokeDasharray="3 3"
+              label={{ value: `BE: ${formatK(totalExpenses)}`, position: "top", fontSize: 10, fill: "hsl(173, 58%, 39%)" }}
+            />
+          </LineChart>
+        </ResponsiveContainer>
+        <div className="flex flex-wrap gap-4 text-xs text-muted-foreground mt-2">
+          <div className="flex items-center gap-1">
+            <div className="w-2 h-2 rounded-full bg-red-600" />
+            Current position: {formatAED(currentRevenue)} rev / {formatAED(totalExpenses)} exp
+          </div>
+          <div className="flex items-center gap-1">
+            <div className="w-2 h-2 rounded-full" style={{ background: "hsl(173, 58%, 39%)" }} />
+            Break-even at: {formatAED(totalExpenses)}/mo revenue
+          </div>
+          {implementedSavings > 0 && (
+            <div className="flex items-center gap-1">
+              <div className="w-2 h-2 rounded-full" style={{ background: "hsl(43, 74%, 49%)" }} />
+              With cuts: {formatAED(reducedExpenses)}/mo
+            </div>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// ─── Feature 4: Expense Heatmap ───
+function ExpenseHeatmap({ expenses, snapshots }: {
+  expenses: ExpenseEntry[];
+  snapshots: MonthlySnapshot[];
+}) {
+  const [hoveredCell, setHoveredCell] = useState<{ cat: string; month: string; value: number } | null>(null);
+
+  // Get current category distribution ratios
+  const categoryTotals = expenses.reduce((acc, e) => {
+    acc[e.category] = (acc[e.category] || 0) + e.monthlyAmount;
+    return acc;
+  }, {} as Record<string, number>);
+
+  const totalCurrentExpenses = Object.values(categoryTotals).reduce((s, v) => s + v, 0);
+  const categories = Object.entries(categoryTotals)
+    .sort(([, a], [, b]) => b - a)
+    .map(([name]) => name);
+
+  const categoryRatios: Record<string, number> = {};
+  categories.forEach(cat => {
+    categoryRatios[cat] = totalCurrentExpenses > 0 ? categoryTotals[cat] / totalCurrentExpenses : 0;
+  });
+
+  const sortedSnapshots = [...snapshots].sort((a, b) => a.month.localeCompare(b.month));
+
+  // Find max value for color scaling
+  let maxValue = 0;
+  sortedSnapshots.forEach(snap => {
+    categories.forEach(cat => {
+      const val = snap.totalExpenses * (categoryRatios[cat] || 0);
+      if (val > maxValue) maxValue = val;
+    });
+  });
+
+  const getHeatColor = (value: number) => {
+    const intensity = maxValue > 0 ? value / maxValue : 0;
+    const alpha = Math.max(0.08, Math.min(0.9, intensity));
+    return `rgba(220, 38, 38, ${alpha})`;
+  };
+
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="text-sm font-semibold">Expense Heatmap (Category × Month)</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <div className="overflow-x-auto">
+          <div className="min-w-[600px]">
+            {/* Header row with months */}
+            <div className="flex">
+              <div className="w-32 shrink-0" />
+              {sortedSnapshots.map(snap => (
+                <div
+                  key={snap.month}
+                  className="flex-1 text-center text-[10px] text-muted-foreground font-medium pb-1"
+                >
+                  {snap.month.slice(2).replace("-", "/")}
+                </div>
+              ))}
+            </div>
+            {/* Category rows */}
+            {categories.map((cat, catIdx) => (
+              <div key={cat} className="flex items-center">
+                <div className="w-32 shrink-0 text-[10px] text-muted-foreground truncate pr-2 py-0.5">
+                  {cat}
+                </div>
+                {sortedSnapshots.map(snap => {
+                  const value = Math.round(snap.totalExpenses * (categoryRatios[cat] || 0));
+                  const isHovered = hoveredCell?.cat === cat && hoveredCell?.month === snap.month;
+                  return (
+                    <div
+                      key={snap.month}
+                      className="flex-1 aspect-[2/1] m-[1px] rounded-sm cursor-pointer transition-all relative"
+                      style={{
+                        backgroundColor: getHeatColor(value),
+                        outline: isHovered ? "2px solid hsl(var(--foreground))" : "none",
+                      }}
+                      onMouseEnter={() => setHoveredCell({ cat, month: snap.month, value })}
+                      onMouseLeave={() => setHoveredCell(null)}
+                      data-testid={`heatmap-cell-${catIdx}-${snap.month}`}
+                    >
+                      {isHovered && (
+                        <div className="absolute z-50 bottom-full left-1/2 -translate-x-1/2 mb-1 px-2 py-1 rounded bg-popover border border-border shadow-lg text-[10px] whitespace-nowrap">
+                          <div className="font-semibold">{cat}</div>
+                          <div>{snap.month}: {formatAED(value)}</div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+            {/* Color legend */}
+            <div className="flex items-center justify-end gap-2 mt-2">
+              <span className="text-[10px] text-muted-foreground">Low</span>
+              <div className="flex h-2 w-24 rounded-full overflow-hidden">
+                {[0.1, 0.25, 0.4, 0.55, 0.7, 0.85].map((opacity, i) => (
+                  <div key={i} className="flex-1" style={{ backgroundColor: `rgba(220, 38, 38, ${opacity})` }} />
+                ))}
+              </div>
+              <span className="text-[10px] text-muted-foreground">High</span>
+            </div>
+          </div>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// ─── Feature 6: Interactive Scenario Builder ───
+function ScenarioBuilder({ expenses, settings, recommendations }: {
+  expenses: ExpenseEntry[];
+  settings: Record<string, number>;
+  recommendations: SavingRecommendation[];
+}) {
+  const [costReduction, setCostReduction] = useState([0]);
+  const [revenueTarget, setRevenueTarget] = useState([5000]);
+
+  const totalMonthly = expenses.reduce((sum, e) => sum + e.monthlyAmount, 0);
+  const cashReserves = settings.cashReserves || 800000;
+
+  const adjustedExpenses = totalMonthly - costReduction[0];
+  const netBurn = adjustedExpenses - revenueTarget[0];
+  const runway = netBurn > 0 ? cashReserves / netBurn : 999;
+  const isBreakEven = revenueTarget[0] >= adjustedExpenses;
+
+  // Project cash over 18 months
+  const projectionData = [];
+  let cash = cashReserves;
+  for (let i = 0; i <= 18; i++) {
+    const monthDate = new Date(2026, 2 + i);
+    const label = `${monthDate.getFullYear()}-${String(monthDate.getMonth() + 1).padStart(2, "0")}`;
+    projectionData.push({
+      month: label.slice(2).replace("-", "/"),
+      cash: Math.max(0, Math.round(cash)),
+    });
+    cash -= netBurn;
+  }
+
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="text-sm font-semibold flex items-center gap-2">
+          <Zap className="w-4 h-4 text-yellow-500" />
+          Interactive Scenario Builder
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* Sliders */}
+          <div className="space-y-6">
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <Label className="text-xs font-medium">Cost Reduction</Label>
+                <span className="text-sm font-bold text-green-500" data-testid="scenario-cost-value">
+                  {formatAED(costReduction[0])}/mo
+                </span>
+              </div>
+              <Slider
+                value={costReduction}
+                onValueChange={setCostReduction}
+                min={0}
+                max={40000}
+                step={500}
+                data-testid="slider-cost-reduction"
+              />
+              <div className="flex justify-between text-[10px] text-muted-foreground mt-1">
+                <span>0</span>
+                <span>40,000 AED</span>
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <Label className="text-xs font-medium">Monthly Revenue Target</Label>
+                <span className="text-sm font-bold text-blue-500" data-testid="scenario-revenue-value">
+                  {formatAED(revenueTarget[0])}/mo
+                </span>
+              </div>
+              <Slider
+                value={revenueTarget}
+                onValueChange={setRevenueTarget}
+                min={0}
+                max={80000}
+                step={1000}
+                data-testid="slider-revenue-target"
+              />
+              <div className="flex justify-between text-[10px] text-muted-foreground mt-1">
+                <span>0</span>
+                <span>80,000 AED</span>
+              </div>
+            </div>
+
+            {/* Results */}
+            <div className="grid grid-cols-3 gap-3">
+              <div className="p-3 rounded-lg bg-muted/50 text-center">
+                <div className="text-[10px] text-muted-foreground mb-1">Net Burn</div>
+                <div className={`text-sm font-bold ${netBurn > 0 ? "text-red-500" : "text-green-500"}`} data-testid="scenario-net-burn">
+                  {netBurn > 0 ? formatAED(netBurn) : "Positive"}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg bg-muted/50 text-center">
+                <div className="text-[10px] text-muted-foreground mb-1">Runway</div>
+                <div className={`text-sm font-bold ${runway > 24 ? "text-green-500" : runway > 12 ? "text-yellow-500" : "text-red-500"}`} data-testid="scenario-runway">
+                  {runway > 100 ? "∞" : runway.toFixed(1) + " mo"}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg bg-muted/50 text-center">
+                <div className="text-[10px] text-muted-foreground mb-1">Break-Even?</div>
+                <div className={`text-sm font-bold ${isBreakEven ? "text-green-500" : "text-red-500"}`} data-testid="scenario-breakeven">
+                  {isBreakEven ? "Yes ✓" : "No ✗"}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Mini projection chart */}
+          <div>
+            <ResponsiveContainer width="100%" height={220}>
+              <LineChart data={projectionData} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
+                <CartesianGrid strokeDasharray="3 3" opacity={0.1} />
+                <XAxis dataKey="month" tick={{ fontSize: 9 }} interval={2} />
+                <YAxis tickFormatter={(v) => formatK(v)} tick={{ fontSize: 9 }} />
+                <RTooltip
+                  formatter={(value: number) => [formatAED(value), "Cash"]}
+                  contentStyle={{
+                    background: "hsl(var(--card))",
+                    border: "1px solid hsl(var(--border))",
+                    borderRadius: "8px",
+                    fontSize: "12px",
+                  }}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="cash"
+                  name="Projected Cash"
+                  stroke={isBreakEven ? "hsl(173, 58%, 39%)" : netBurn > 0 && runway < 12 ? "hsl(0, 84%, 42%)" : "hsl(43, 74%, 49%)"}
+                  strokeWidth={2}
+                  dot={false}
+                />
+                <ReferenceLine y={0} stroke="hsl(0, 84%, 42%)" strokeDasharray="5 5" />
+              </LineChart>
+            </ResponsiveContainer>
+            <div className="text-xs text-muted-foreground text-center">
+              Projected cash over 18 months
+            </div>
+          </div>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// ─── Feature 7: Budget Comparison ───
+function BudgetComparison({ expenses }: { expenses: ExpenseEntry[] }) {
+  // Group by category, compare budgetMonthly vs monthlyAmount
+  const categoryData = expenses.reduce((acc, e) => {
+    if (!acc[e.category]) {
+      acc[e.category] = { budget: 0, actual: 0 };
+    }
+    acc[e.category].actual += e.monthlyAmount;
+    acc[e.category].budget += (e.budgetMonthly ?? e.monthlyAmount);
+    return acc;
+  }, {} as Record<string, { budget: number; actual: number }>);
+
+  const chartData = Object.entries(categoryData)
+    .map(([name, data]) => {
+      const variance = data.actual - data.budget;
+      const variancePct = data.budget > 0 ? (variance / data.budget * 100) : 0;
+      return {
+        name: name.length > 16 ? name.slice(0, 14) + "…" : name,
+        fullName: name,
+        budget: Math.round(data.budget),
+        actual: Math.round(data.actual),
+        variance: Math.round(variance),
+        variancePct: Math.round(variancePct),
+      };
+    })
+    .sort((a, b) => b.actual - a.actual);
+
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="text-sm font-semibold">Budget vs Actual Spending</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <ResponsiveContainer width="100%" height={300}>
+          <BarChart data={chartData} margin={{ top: 10, right: 10, left: 0, bottom: 40 }}>
+            <CartesianGrid strokeDasharray="3 3" opacity={0.1} />
+            <XAxis
+              dataKey="name"
+              tick={{ fontSize: 9 }}
+              angle={-35}
+              textAnchor="end"
+              interval={0}
+              height={60}
+            />
+            <YAxis tickFormatter={(v) => formatK(v)} tick={{ fontSize: 10 }} />
+            <RTooltip
+              formatter={(value: number, name: string) => [formatAED(value), name]}
+              contentStyle={{
+                background: "hsl(var(--card))",
+                border: "1px solid hsl(var(--border))",
+                borderRadius: "8px",
+                fontSize: "12px",
+              }}
+            />
+            <Legend wrapperStyle={{ fontSize: "11px" }} />
+            <Bar dataKey="budget" name="Budget" fill="hsl(221, 83%, 53%)" opacity={0.5} radius={[3, 3, 0, 0]} />
+            <Bar dataKey="actual" name="Actual" radius={[3, 3, 0, 0]}>
+              {chartData.map((entry, i) => (
+                <Cell
+                  key={i}
+                  fill={entry.variance > 0 ? "hsl(0, 84%, 42%)" : "hsl(173, 58%, 39%)"}
+                />
+              ))}
+            </Bar>
+          </BarChart>
+        </ResponsiveContainer>
+
+        {/* Variance table */}
+        <div className="mt-4 space-y-1 max-h-[200px] overflow-y-auto">
+          <div className="grid grid-cols-5 gap-2 text-[10px] font-semibold text-muted-foreground border-b pb-1">
+            <div className="col-span-1">Category</div>
+            <div className="text-right">Budget</div>
+            <div className="text-right">Actual</div>
+            <div className="text-right">Variance</div>
+            <div className="text-right">%</div>
+          </div>
+          {chartData.map(row => (
+            <div key={row.fullName} className="grid grid-cols-5 gap-2 text-[10px]">
+              <div className="col-span-1 truncate text-muted-foreground">{row.fullName}</div>
+              <div className="text-right tabular-nums">{formatAED(row.budget)}</div>
+              <div className="text-right tabular-nums">{formatAED(row.actual)}</div>
+              <div className={`text-right tabular-nums font-semibold ${row.variance > 0 ? "text-red-500" : "text-green-500"}`}>
+                {row.variance > 0 ? "+" : ""}{formatAED(row.variance)}
+              </div>
+              <div className={`text-right tabular-nums font-semibold ${row.variancePct > 0 ? "text-red-500" : "text-green-500"}`}>
+                {row.variancePct > 0 ? "+" : ""}{row.variancePct}%
+              </div>
+            </div>
+          ))}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// ─── Feature 8: Activity Feed ───
+function ActivityFeed() {
+  const { data: logs = [], isLoading } = useQuery<ActionLog[]>({
+    queryKey: ["/api/action-log"],
+  });
+
+  const getActionIcon = (action: string) => {
+    if (action.includes("add") || action.includes("create")) return <Plus className="w-3.5 h-3.5 text-green-500" />;
+    if (action.includes("delete") || action.includes("remove")) return <Trash2 className="w-3.5 h-3.5 text-red-500" />;
+    if (action.includes("toggle")) return <Activity className="w-3.5 h-3.5 text-blue-500" />;
+    if (action.includes("update") || action.includes("edit")) return <Edit3 className="w-3.5 h-3.5 text-yellow-500" />;
+    return <Info className="w-3.5 h-3.5 text-muted-foreground" />;
+  };
+
+  if (isLoading) {
+    return (
+      <Card>
+        <CardContent className="p-8 text-center text-muted-foreground text-sm">
+          Loading activity log...
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="text-sm font-semibold flex items-center gap-2">
+          <Activity className="w-4 h-4" />
+          Activity Log
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        <div className="space-y-0 max-h-[500px] overflow-y-auto pr-1" data-testid="activity-feed">
+          {logs.length === 0 && (
+            <div className="text-sm text-muted-foreground text-center py-8">
+              No activity logged yet.
+            </div>
+          )}
+          {logs.slice(0, 50).map((log, i) => (
+            <div
+              key={log.id}
+              className="flex items-start gap-3 py-2.5 border-b last:border-b-0"
+              data-testid={`activity-item-${i}`}
+            >
+              <div className="mt-0.5 shrink-0 w-7 h-7 rounded-full bg-muted flex items-center justify-center">
+                {getActionIcon(log.action)}
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="text-sm">{log.description}</div>
+                <div className="flex items-center gap-2 mt-0.5 text-[10px] text-muted-foreground">
+                  <span>{timeAgo(log.timestamp)}</span>
+                  {log.userName && (
+                    <>
+                      <span>·</span>
+                      <span>{log.userName}</span>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// ─── Feature 9: Opportunity Tracker ───
+function OpportunityTracker() {
+  const { data: opportunities = [], isLoading } = useQuery<Opportunity[]>({
+    queryKey: ["/api/opportunities"],
+  });
+
+  const [addOpen, setAddOpen] = useState(false);
+  const [addForm, setAddForm] = useState({
+    title: "",
+    description: "",
+    potentialMin: "",
+    potentialMax: "",
+    timeline: "",
+    difficulty: "Medium" as "Low" | "Medium" | "High",
+    status: "not_started" as "not_started" | "in_progress" | "live" | "paused",
+    actualRevenue: "0",
+    launchDate: "",
+    notes: "",
+  });
+
+  const addMutation = useMutation({
+    mutationFn: async (data: any) => {
+      const res = await apiRequest("POST", "/api/opportunities", data);
+      return res.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/opportunities"] });
+      setAddOpen(false);
+      setAddForm({
+        title: "", description: "", potentialMin: "", potentialMax: "",
+        timeline: "", difficulty: "Medium", status: "not_started",
+        actualRevenue: "0", launchDate: "", notes: "",
+      });
+    },
+  });
+
+  const updateMutation = useMutation({
+    mutationFn: async ({ id, data }: { id: string; data: any }) => {
+      const res = await apiRequest("PATCH", `/api/opportunities/${id}`, data);
+      return res.json();
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/opportunities"] });
+    },
+  });
+
+  const handleAdd = () => {
+    if (!addForm.title) return;
+    addMutation.mutate({
+      title: addForm.title,
+      description: addForm.description,
+      potentialMin: parseFloat(addForm.potentialMin) || 0,
+      potentialMax: parseFloat(addForm.potentialMax) || 0,
+      timeline: addForm.timeline,
+      difficulty: addForm.difficulty,
+      status: addForm.status,
+      actualRevenue: parseFloat(addForm.actualRevenue) || 0,
+      launchDate: addForm.launchDate || undefined,
+      notes: addForm.notes || undefined,
+    });
+  };
+
+  const totalActualRevenue = opportunities
+    .filter(o => o.status === "live")
+    .reduce((sum, o) => sum + o.actualRevenue, 0);
+
+  const statusConfig: Record<string, { label: string; color: string; icon: any }> = {
+    not_started: { label: "Not Started", color: "bg-gray-500/15 text-gray-500", icon: Circle },
+    in_progress: { label: "In Progress", color: "bg-blue-500/15 text-blue-500", icon: PlayCircle },
+    live: { label: "Live", color: "bg-green-500/15 text-green-500", icon: CheckCircle2 },
+    paused: { label: "Paused", color: "bg-yellow-500/15 text-yellow-500", icon: PauseCircle },
+  };
+
+  if (isLoading) {
+    return (
+      <Card>
+        <CardContent className="p-8 text-center text-muted-foreground text-sm">
+          Loading opportunities...
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <div className="flex items-center justify-between">
+          <CardTitle className="text-sm font-semibold flex items-center gap-2">
+            <Target className="w-4 h-4 text-green-500" />
+            Revenue Tracker
+          </CardTitle>
+          <Dialog open={addOpen} onOpenChange={setAddOpen}>
+            <DialogTrigger asChild>
+              <Button size="sm" className="gap-1" data-testid="add-opportunity-btn">
+                <Plus className="w-3.5 h-3.5" />
+                Add Opportunity
+              </Button>
+            </DialogTrigger>
+            <DialogContent className="max-w-lg">
+              <DialogHeader>
+                <DialogTitle>Add New Opportunity</DialogTitle>
+              </DialogHeader>
+              <div className="space-y-3 max-h-[60vh] overflow-y-auto pr-1">
+                <div>
+                  <Label className="text-xs">Title</Label>
+                  <Input
+                    value={addForm.title}
+                    onChange={(e) => setAddForm({ ...addForm, title: e.target.value })}
+                    placeholder="e.g. Online Group Classes"
+                    className="h-8 text-sm"
+                    data-testid="opp-input-title"
+                  />
+                </div>
+                <div>
+                  <Label className="text-xs">Description</Label>
+                  <Textarea
+                    value={addForm.description}
+                    onChange={(e) => setAddForm({ ...addForm, description: e.target.value })}
+                    placeholder="Describe the opportunity..."
+                    className="text-sm min-h-[60px]"
+                    data-testid="opp-input-description"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <Label className="text-xs">Potential Min (AED/mo)</Label>
+                    <Input
+                      type="number"
+                      value={addForm.potentialMin}
+                      onChange={(e) => setAddForm({ ...addForm, potentialMin: e.target.value })}
+                      className="h-8 text-sm"
+                      data-testid="opp-input-min"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs">Potential Max (AED/mo)</Label>
+                    <Input
+                      type="number"
+                      value={addForm.potentialMax}
+                      onChange={(e) => setAddForm({ ...addForm, potentialMax: e.target.value })}
+                      className="h-8 text-sm"
+                      data-testid="opp-input-max"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <Label className="text-xs">Timeline</Label>
+                    <Input
+                      value={addForm.timeline}
+                      onChange={(e) => setAddForm({ ...addForm, timeline: e.target.value })}
+                      placeholder="e.g. 1-2 weeks"
+                      className="h-8 text-sm"
+                      data-testid="opp-input-timeline"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs">Difficulty</Label>
+                    <Select value={addForm.difficulty} onValueChange={(v: any) => setAddForm({ ...addForm, difficulty: v })}>
+                      <SelectTrigger className="h-8 text-sm" data-testid="opp-input-difficulty">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="Low">Low</SelectItem>
+                        <SelectItem value="Medium">Medium</SelectItem>
+                        <SelectItem value="High">High</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+                <Button onClick={handleAdd} className="w-full" disabled={addMutation.isPending} data-testid="submit-opportunity">
+                  Add Opportunity
+                </Button>
+              </div>
+            </DialogContent>
+          </Dialog>
+        </div>
+      </CardHeader>
+      <CardContent>
+        {/* Summary bar */}
+        <div className="mb-4 p-3 rounded-lg bg-green-500/10 border border-green-500/20 flex items-center justify-between">
+          <div className="text-xs text-muted-foreground">
+            Total Revenue from Live Opportunities
+          </div>
+          <div className="text-lg font-bold text-green-500" data-testid="opp-total-revenue">
+            {formatAED(totalActualRevenue)}/mo
+          </div>
+        </div>
+
+        {/* Opportunity cards */}
+        <div className="space-y-3 max-h-[500px] overflow-y-auto pr-1">
+          {opportunities.length === 0 && (
+            <div className="text-sm text-muted-foreground text-center py-8">
+              No opportunities tracked yet. Add one to start.
+            </div>
+          )}
+          {opportunities.map(opp => {
+            const cfg = statusConfig[opp.status] || statusConfig.not_started;
+            const StatusIcon = cfg.icon;
+            return (
+              <div
+                key={opp.id}
+                className="p-3 rounded-lg border bg-card"
+                data-testid={`opp-card-${opp.id}`}
+              >
+                <div className="flex items-start justify-between gap-2 mb-2">
+                  <div className="flex items-center gap-2">
+                    <StatusIcon className="w-4 h-4 shrink-0" />
+                    <span className="text-sm font-semibold">{opp.title}</span>
+                  </div>
+                  <Badge variant="outline" className={`text-[10px] shrink-0 ${cfg.color}`}>
+                    {cfg.label}
+                  </Badge>
+                </div>
+
+                <p className="text-xs text-muted-foreground mb-2">{opp.description}</p>
+
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 mb-2">
+                  <div className="text-xs">
+                    <span className="text-muted-foreground">Potential: </span>
+                    <span className="font-semibold text-green-500">
+                      {formatAED(opp.potentialMin)} - {formatAED(opp.potentialMax)}
+                    </span>
+                  </div>
+                  <div className="text-xs">
+                    <span className="text-muted-foreground">Timeline: </span>
+                    <span className="font-semibold">{opp.timeline}</span>
+                  </div>
+                  <div className="text-xs">
+                    <span className="text-muted-foreground">Difficulty: </span>
+                    <Badge variant="outline" className="text-[9px] px-1 py-0">{opp.difficulty}</Badge>
+                  </div>
+                  {opp.launchDate && (
+                    <div className="text-xs">
+                      <span className="text-muted-foreground">Launch: </span>
+                      <span className="font-semibold">{opp.launchDate}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Editable fields row */}
+                <div className="flex flex-wrap items-center gap-3 mt-2 pt-2 border-t">
+                  {/* Status dropdown */}
+                  <div className="flex items-center gap-1.5">
+                    <Label className="text-[10px] text-muted-foreground">Status:</Label>
+                    <Select
+                      value={opp.status}
+                      onValueChange={(v) => updateMutation.mutate({ id: opp.id, data: { status: v } })}
+                    >
+                      <SelectTrigger className="h-7 text-[11px] w-[120px]" data-testid={`opp-status-${opp.id}`}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="not_started">Not Started</SelectItem>
+                        <SelectItem value="in_progress">In Progress</SelectItem>
+                        <SelectItem value="live">Live</SelectItem>
+                        <SelectItem value="paused">Paused</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  {/* Actual revenue input */}
+                  <div className="flex items-center gap-1.5">
+                    <Label className="text-[10px] text-muted-foreground">Revenue:</Label>
+                    <Input
+                      type="number"
+                      defaultValue={opp.actualRevenue}
+                      className="h-7 w-24 text-[11px]"
+                      onBlur={(e) => {
+                        const val = parseFloat(e.target.value) || 0;
+                        if (val !== opp.actualRevenue) {
+                          updateMutation.mutate({ id: opp.id, data: { actualRevenue: val } });
+                        }
+                      }}
+                      data-testid={`opp-revenue-${opp.id}`}
+                    />
+                  </div>
+
+                  {/* Launch date */}
+                  <div className="flex items-center gap-1.5">
+                    <Label className="text-[10px] text-muted-foreground">Launch:</Label>
+                    <Input
+                      type="date"
+                      defaultValue={opp.launchDate || ""}
+                      className="h-7 w-32 text-[11px]"
+                      onBlur={(e) => {
+                        if (e.target.value !== (opp.launchDate || "")) {
+                          updateMutation.mutate({ id: opp.id, data: { launchDate: e.target.value || undefined } });
+                        }
+                      }}
+                      data-testid={`opp-launch-${opp.id}`}
+                    />
+                  </div>
+
+                  {/* Notes */}
+                  <div className="flex items-center gap-1.5 flex-1 min-w-[200px]">
+                    <Label className="text-[10px] text-muted-foreground">Notes:</Label>
+                    <Input
+                      defaultValue={opp.notes || ""}
+                      className="h-7 text-[11px]"
+                      placeholder="Add notes..."
+                      onBlur={(e) => {
+                        if (e.target.value !== (opp.notes || "")) {
+                          updateMutation.mutate({ id: opp.id, data: { notes: e.target.value || undefined } });
+                        }
+                      }}
+                      data-testid={`opp-notes-${opp.id}`}
+                    />
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// ─── Feature 10: CSV Export Buttons ───
+function ExportButtons() {
+  const exports = [
+    { label: "Expenses", endpoint: "/api/export/expenses" },
+    { label: "Snapshots", endpoint: "/api/export/snapshots" },
+    { label: "Recommendations", endpoint: "/api/export/recommendations" },
+    { label: "Opportunities", endpoint: "/api/export/opportunities" },
+  ];
+
+  const handleExport = (endpoint: string, label: string) => {
+    const link = document.createElement("a");
+    const baseUrl = "__PORT_5000__".startsWith("__") ? "" : "__PORT_5000__";
+    link.href = `${baseUrl}${endpoint}`;
+    link.download = `${label.toLowerCase()}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="text-sm font-semibold flex items-center gap-2">
+          <Download className="w-4 h-4" />
+          Data Export
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        <div className="grid grid-cols-2 gap-2">
+          {exports.map(exp => (
+            <Button
+              key={exp.endpoint}
+              variant="outline"
+              size="sm"
+              className="gap-2 text-xs"
+              onClick={() => handleExport(exp.endpoint, exp.label)}
+              data-testid={`export-${exp.label.toLowerCase()}`}
+            >
+              <Download className="w-3.5 h-3.5" />
+              {exp.label} CSV
+            </Button>
+          ))}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// ─── Cost Saving Recommendations ───
 function SavingsPanel({ recommendations }: { recommendations: SavingRecommendation[] }) {
   const toggleMutation = useMutation({
     mutationFn: async (id: string) => {
@@ -503,7 +1631,7 @@ function SavingsPanel({ recommendations }: { recommendations: SavingRecommendati
   );
 }
 
-// Scenario Comparison
+// ─── Scenario Comparison ───
 function ScenarioPanel({ scenarios, settings, expenses, recommendations }: {
   scenarios: Scenario[];
   settings: Record<string, number>;
@@ -572,7 +1700,7 @@ function ScenarioPanel({ scenarios, settings, expenses, recommendations }: {
   );
 }
 
-// Expense Table with inline editing
+// ─── Expense Table with inline editing ───
 function ExpenseTable({ expenses }: { expenses: ExpenseEntry[] }) {
   const [filter, setFilter] = useState<string>("all");
   const [expandedCat, setExpandedCat] = useState<string | null>(null);
@@ -680,7 +1808,7 @@ function ExpenseTable({ expenses }: { expenses: ExpenseEntry[] }) {
   );
 }
 
-// Add Expense Dialog
+// ─── Add Expense Dialog ───
 function AddExpenseDialog() {
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({
@@ -799,7 +1927,7 @@ function AddExpenseDialog() {
   );
 }
 
-// Add Monthly Snapshot Dialog
+// ─── Add Monthly Snapshot Dialog ───
 function AddSnapshotDialog() {
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState({
@@ -921,7 +2049,7 @@ function AddSnapshotDialog() {
   );
 }
 
-// Settings panel
+// ─── Settings Panel ───
 function SettingsPanel({ settings }: { settings: Record<string, number> }) {
   const [form, setForm] = useState({
     cashReserves: String(settings.cashReserves || 800000),
@@ -993,91 +2121,7 @@ function SettingsPanel({ settings }: { settings: Record<string, number> }) {
   );
 }
 
-// Revenue Opportunities Panel
-function OpportunitiesPanel() {
-  const opportunities = [
-    {
-      title: "Online Group Classes via Zoom",
-      potential: "20,000 - 40,000 AED/mo",
-      timeline: "1-2 weeks",
-      description: "Immediately pivot your existing General English and Business English courses to Zoom. Your teachers are already trained. Target existing students who left Dubai but still need English, plus new international students.",
-      difficulty: "Low",
-    },
-    {
-      title: "Self-Paced Courses on Learnworlds",
-      potential: "10,000 - 25,000 AED/mo",
-      timeline: "2-4 weeks",
-      description: "You already pay 1,090 AED/mo for Learnworlds. Record your best teachers delivering your core curriculum. Sell access at 200-500 AED per course. This is passive income with zero marginal cost per student.",
-      difficulty: "Medium",
-    },
-    {
-      title: "Corporate Online Training (B2B)",
-      potential: "15,000 - 50,000 AED/mo",
-      timeline: "2-4 weeks",
-      description: "Many UAE companies are operating remotely. Offer corporate English training packages delivered online. Higher margins than individual students. Target companies with remote workforces needing English for international communication.",
-      difficulty: "Medium",
-    },
-    {
-      title: "IELTS/TOEFL Online Prep",
-      potential: "15,000 - 30,000 AED/mo",
-      timeline: "1-2 weeks",
-      description: "People leaving the UAE still need English certifications for visa applications elsewhere. Exam prep commands premium pricing (500-2000 AED per student). Global demand, not location-dependent.",
-      difficulty: "Low",
-    },
-    {
-      title: "1-on-1 Premium Online Tutoring",
-      potential: "5,000 - 15,000 AED/mo",
-      timeline: "Immediate",
-      description: "Offer premium private lessons at 150-300 AED/hour via Zoom. Target executives, professionals, and high-net-worth individuals who want personalized attention. Your British teachers are a strong selling point.",
-      difficulty: "Low",
-    },
-    {
-      title: "Arabic/English Language Exchange",
-      potential: "5,000 - 10,000 AED/mo",
-      timeline: "2-3 weeks",
-      description: "With increased global interest in Middle Eastern affairs, offer Arabic-English exchange programs. Target journalists, NGO workers, diplomats, and professionals needing Arabic for the current situation.",
-      difficulty: "Medium",
-    },
-  ];
-
-  return (
-    <Card>
-      <CardHeader className="pb-2">
-        <CardTitle className="text-sm font-semibold flex items-center gap-2">
-          <Target className="w-4 h-4 text-green-500" />
-          Revenue Opportunities
-        </CardTitle>
-      </CardHeader>
-      <CardContent>
-        <div className="space-y-3 max-h-[500px] overflow-y-auto pr-1">
-          {opportunities.map((opp, i) => (
-            <div key={i} className="p-3 rounded-lg border bg-card">
-              <div className="flex items-start justify-between gap-2">
-                <span className="text-sm font-semibold">{opp.title}</span>
-                <Badge variant="outline" className="text-[10px] shrink-0">
-                  {opp.difficulty}
-                </Badge>
-              </div>
-              <p className="text-xs text-muted-foreground mt-1">{opp.description}</p>
-              <div className="flex gap-4 mt-2 text-xs">
-                <div>
-                  <span className="text-muted-foreground">Potential: </span>
-                  <span className="font-semibold text-green-500">{opp.potential}</span>
-                </div>
-                <div>
-                  <span className="text-muted-foreground">Timeline: </span>
-                  <span className="font-semibold">{opp.timeline}</span>
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      </CardContent>
-    </Card>
-  );
-}
-
-// Main Dashboard
+// ─── Main Dashboard ───
 export default function Dashboard() {
   const { data: expenses = [], isLoading: loadingExpenses } = useQuery<ExpenseEntry[]>({
     queryKey: ["/api/expenses"],
@@ -1146,7 +2190,7 @@ export default function Dashboard() {
           </div>
         </div>
 
-        {/* KPI Cards */}
+        {/* KPI Cards (5 cards now with Revenue per Student) */}
         <KPICards
           expenses={expenses}
           snapshots={snapshots}
@@ -1154,7 +2198,7 @@ export default function Dashboard() {
           recommendations={recommendations}
         />
 
-        {/* Charts Row */}
+        {/* Charts Row 1: Timeline + Runway (existing) */}
         <div className="mt-4 grid grid-cols-1 lg:grid-cols-2 gap-4">
           <TimelineChart snapshots={snapshots} />
           <RunwayProjection
@@ -1164,19 +2208,36 @@ export default function Dashboard() {
           />
         </div>
 
-        {/* Expense Breakdown */}
+        {/* Charts Row 2: Waterfall + Break-Even (new) */}
+        <div className="mt-4 grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <WaterfallChart expenses={expenses} settings={settings} />
+          <BreakEvenChart
+            expenses={expenses}
+            settings={settings}
+            recommendations={recommendations}
+          />
+        </div>
+
+        {/* Expense Charts: Pie + Priority bar (existing) */}
         <div className="mt-4">
           <ExpenseCharts expenses={expenses} />
+        </div>
+
+        {/* Expense Heatmap (new, full width) */}
+        <div className="mt-4">
+          <ExpenseHeatmap expenses={expenses} snapshots={snapshots} />
         </div>
 
         {/* Tabs for detailed views */}
         <div className="mt-4">
           <Tabs defaultValue="savings">
-            <TabsList className="mb-3">
+            <TabsList className="mb-3 flex-wrap">
               <TabsTrigger value="savings" data-testid="tab-savings">Cost Savings</TabsTrigger>
-              <TabsTrigger value="opportunities" data-testid="tab-opportunities">Revenue Ideas</TabsTrigger>
+              <TabsTrigger value="opportunities" data-testid="tab-opportunities">Revenue Tracker</TabsTrigger>
               <TabsTrigger value="scenarios" data-testid="tab-scenarios">Scenarios</TabsTrigger>
+              <TabsTrigger value="budget" data-testid="tab-budget">Budget</TabsTrigger>
               <TabsTrigger value="expenses" data-testid="tab-expenses">All Expenses</TabsTrigger>
+              <TabsTrigger value="activity" data-testid="tab-activity">Activity</TabsTrigger>
               <TabsTrigger value="settings" data-testid="tab-settings">Settings</TabsTrigger>
             </TabsList>
 
@@ -1185,25 +2246,41 @@ export default function Dashboard() {
             </TabsContent>
 
             <TabsContent value="opportunities">
-              <OpportunitiesPanel />
+              <OpportunityTracker />
             </TabsContent>
 
             <TabsContent value="scenarios">
-              <ScenarioPanel
-                scenarios={scenarios}
-                settings={settings}
-                expenses={expenses}
-                recommendations={recommendations}
-              />
+              <div className="space-y-4">
+                <ScenarioBuilder
+                  expenses={expenses}
+                  settings={settings}
+                  recommendations={recommendations}
+                />
+                <ScenarioPanel
+                  scenarios={scenarios}
+                  settings={settings}
+                  expenses={expenses}
+                  recommendations={recommendations}
+                />
+              </div>
+            </TabsContent>
+
+            <TabsContent value="budget">
+              <BudgetComparison expenses={expenses} />
             </TabsContent>
 
             <TabsContent value="expenses">
               <ExpenseTable expenses={expenses} />
             </TabsContent>
 
+            <TabsContent value="activity">
+              <ActivityFeed />
+            </TabsContent>
+
             <TabsContent value="settings">
-              <div className="max-w-md">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <SettingsPanel settings={settings} />
+                <ExportButtons />
               </div>
             </TabsContent>
           </Tabs>
